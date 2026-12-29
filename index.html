@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Спіраль на Кущі — 3D Multiplayer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@600;800;900&display=swap');
+    html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; font-family:'Montserrat',system-ui,sans-serif; background:#0f1f17; user-select:none; -webkit-user-select:none; touch-action:none; }
+    canvas { display:block; width:100%; height:100%; }
+    .glass-ui { background:rgba(15,29,22,0.82); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border:1px solid rgba(163,230,53,0.35); box-shadow:0 10px 30px rgba(0,0,0,0.45); }
+    .gold-glow { text-shadow:0 2px 14px rgba(250,204,21,0.65),0 0 28px rgba(74,222,128,0.4); }
+    .ctrl-btn { background:rgba(15,29,22,0.75); border:2px solid rgba(163,230,53,0.55); -webkit-tap-highlight-color:transparent; }
+    .ctrl-btn:active { transform:scale(0.9); background:rgba(163,230,53,0.35); }
+  </style>
+</head>
+<body class="relative text-white">
+  <div id="game-container" class="fixed inset-0 w-full h-full z-0"></div>
+
+  <div id="hud" class="hidden fixed top-0 left-0 right-0 z-20 p-3 flex items-start justify-between pointer-events-none gap-2">
+    <div class="flex flex-col gap-1.5">
+      <div class="glass-ui rounded-2xl px-3 py-1.5 flex items-center gap-2 text-xs font-black">
+        <span id="hearts-display">❤️❤️❤️❤️❤️</span>
+        <span class="text-lime-300">🍃 <span id="leaves-val">0</span></span>
+        <span class="text-amber-300">⭐ <span id="score-val">0</span></span>
+      </div>
+      <div class="glass-ui rounded-xl px-3 py-1 text-[11px] font-bold text-emerald-100" id="stage-label">Рівень 1</div>
+    </div>
+    <div class="flex flex-col items-end gap-1.5">
+      <div class="flex items-center gap-1.5 pointer-events-auto">
+        <button id="copy-room-btn" class="glass-ui rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-sky-200 cursor-pointer">🔗 Лінк</button>
+        <button id="pause-btn" class="glass-ui rounded-xl px-2.5 py-1.5 text-sm cursor-pointer">⏸</button>
+      </div>
+      <div id="mp-scoreboard" class="glass-ui rounded-xl px-2.5 py-1.5 text-[10px] space-y-0.5 min-w-[130px]"></div>
+    </div>
+  </div>
+
+  <div id="mobile-controls" class="hidden fixed bottom-5 left-0 right-0 z-20 px-5 flex items-center justify-between pointer-events-none">
+    <div class="flex gap-3 pointer-events-auto">
+      <button id="btn-left" class="ctrl-btn w-16 h-16 rounded-2xl text-2xl text-lime-300 font-black">◀</button>
+      <button id="btn-right" class="ctrl-btn w-16 h-16 rounded-2xl text-2xl text-lime-300 font-black">▶</button>
+    </div>
+    <button id="btn-jump" class="pointer-events-auto ctrl-btn w-20 h-20 rounded-full text-2xl text-amber-300 font-black">▲</button>
+  </div>
+
+  <div id="start-screen" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
+    <div class="glass-ui rounded-3xl p-6 max-w-md w-full text-center space-y-3">
+      <div class="text-5xl">🌿💧🏔️</div>
+      <h1 class="text-3xl font-black gold-glow text-lime-300">Спіраль на Кущі MP</h1>
+      <input id="nickname-input" type="text" maxlength="18" placeholder="Твій нікнейм..." class="w-full px-4 py-3 rounded-2xl bg-slate-950/80 border border-lime-400/40 text-white font-bold text-sm" />
+      <div class="grid grid-cols-2 gap-2">
+        <input id="room-input" type="text" maxlength="12" placeholder="Код кімнати (напр. BKV7)" class="px-3 py-2.5 rounded-xl bg-slate-950/80 border border-sky-400/40 text-white font-bold text-xs uppercase" />
+        <button id="gen-room-btn" class="rounded-xl bg-sky-500/20 border border-sky-300/40 text-sky-200 font-bold text-xs cursor-pointer">🎲 Новий код</button>
+      </div>
+      <div id="mp-status" class="text-[11px] text-emerald-200 font-semibold">Режим: очікування старту</div>
+      <button id="tilt-btn" class="w-full py-2.5 rounded-xl bg-slate-950/70 border border-sky-300/35 text-sky-200 font-bold text-xs cursor-pointer">📱 Гіроскоп: ВИМК</button>
+      <button id="start-btn" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-400 via-lime-400 to-amber-300 text-slate-950 font-black text-lg cursor-pointer">УВІЙТИ В КІМНАТУ</button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0; a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      const params = new URLSearchParams(location.search);
+      const roomInput = document.getElementById('room-input');
+      const nickInput = document.getElementById('nickname-input');
+      const statusEl = document.getElementById('mp-status');
+
+      let roomCode = (params.get('room') || localStorage.getItem('sb_room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!roomCode) roomCode = 'BKV' + Math.floor(100 + Math.random() * 899);
+      roomInput.value = roomCode;
+      nickInput.value = localStorage.getItem('sb_nick') || '';
+
+      function roomSeed(code) {
+        let h = 2166136261;
+        for (let i = 0; i < code.length; i++) { h ^= code.charCodeAt(i); h = Math.imul(h, 16777619); }
+        return h >>> 0;
+      }
+
+      const TRACK_LEN = 150, TRACK_W = 9.5, GRAVITY = -34, JUMP_V = 13.8;
+      let scene, camera, renderer, playerGroup, trackGroup;
+      let leaves = [], obstacles = [], peers = new Map();
+      let peer = null, myId = 'local-' + Math.random().toString(36).slice(2, 7), conns = [];
+      let state = 'menu', level = 1, score = 0, leavesCount = 0, lives = 5, lastTime = 0;
+      let player = { x: 0, y: 0, z: 0, vy: 0, grounded: true, speed: 20 };
+      let input = { left: false, right: false, jump: false, gamma: 0 }, tiltOn = false;
+
+      function init3D() {
+        const c = document.getElementById('game-container');
+        scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x143324, 0.008);
+        camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 300);
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(innerWidth, innerHeight);
+        renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+        c.appendChild(renderer.domElement);
+        scene.add(new THREE.HemisphereLight(0xfff7ed, 0x14532d, 1.2));
+        const sun = new THREE.DirectionalLight(0xffedd5, 1.5); sun.position.set(20, 40, 20); scene.add(sun);
+        trackGroup = new THREE.Group(); scene.add(trackGroup);
+        playerGroup = makeAvatar(0x22c55e, 1); scene.add(playerGroup);
+        buildTrack(1);
+        addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+      }
+
+      function makeAvatar(color, opacity) {
+        const g = new THREE.Group();
+        const mat = new THREE.MeshStandardMaterial({ color, transparent: opacity < 1, opacity });
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.1, 0.55), mat); body.position.y = 1.2; g.add(body);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 12), mat); head.position.y = 2.1; g.add(head);
+        return g;
+      }
+
+      function buildTrack(lvl) {
+        while (trackGroup.children.length) trackGroup.remove(trackGroup.children[0]);
+        leaves = []; obstacles = [];
+        const rng = mulberry32(roomSeed(roomCode) + lvl * 997);
+        const road = new THREE.Mesh(new THREE.BoxGeometry(TRACK_W, 1, TRACK_LEN + 20), new THREE.MeshStandardMaterial({ color: 0x263822 }));
+        road.position.set(0, -0.5, -TRACK_LEN / 2); trackGroup.add(road);
+        for (let z = -12; z > -TRACK_LEN + 10; z -= 7) {
+          const lane = (Math.floor(rng() * 3) - 1) * 2.5;
+          const leaf = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), new THREE.MeshStandardMaterial({ color: rng() < 0.2 ? 0xfacc15 : 0x84cc16, emissive: 0x14532d }));
+          leaf.position.set(lane, 1.4, z); trackGroup.add(leaf); leaves.push(leaf);
+          if (rng() < 0.45 && z < -22) {
+            const obs = new THREE.Mesh(new THREE.DodecahedronGeometry(0.9, 0), new THREE.MeshStandardMaterial({ color: 0x5c4033 }));
+            obs.position.set(((Math.floor(rng() * 3) - 1) * 2.6), 0.85, z - 3); trackGroup.add(obs); obstacles.push(obs);
+          }
+        }
+      }
+
+      function connectPeer(code) {
+        if (typeof Peer === 'undefined') { statusEl.textContent = 'PeerJS недоступний — локальний режим'; return; }
+        if (peer) peer.destroy();
+        const hostId = 'spiral-bush-' + code.toLowerCase();
+        peer = new Peer(hostId);
+        peer.on('open', id => { myId = id; statusEl.textContent = 'Кімната ' + code + ' активна (хост)'; updateScoreboard(); });
+        peer.on('error', () => {
+          peer = new Peer();
+          peer.on('open', id => {
+            myId = id;
+            const conn = peer.connect(hostId);
+            setupConn(conn);
+            statusEl.textContent = 'Підключено до ' + code;
+          });
+        });
+        peer.on('connection', conn => setupConn(conn));
+      }
+
+      function setupConn(conn) {
+        conns.push(conn);
+        conn.on('data', data => {
+          if (!data || !data.id || data.id === myId) return;
+          let p = peers.get(data.id);
+          if (!p) { p = { mesh: makeAvatar(0x38bdf8, 0.55), nick: data.nick || 'Гравець', score: 0, ts: Date.now() }; scene.add(p.mesh); peers.set(data.id, p); }
+          p.target = new THREE.Vector3(data.x, data.y, data.z);
+          p.nick = data.nick || p.nick; p.score = data.score || 0; p.ts = Date.now();
+          updateScoreboard();
+        });
+      }
+
+      function broadcastState() {
+        const payload = { id: myId, nick: nickInput.value.trim() || 'Гість', x: player.x, y: player.y, z: player.z, score };
+        conns.forEach(c => { if (c.open) c.send(payload); });
+      }
+
+      function updateScoreboard() {
+        const box = document.getElementById('mp-scoreboard');
+        const rows = [{ nick: (nickInput.value.trim() || 'Ти'), score }].concat(
+          Array.from(peers.values()).filter(p => Date.now() - p.ts < 6000).map(p => ({ nick: p.nick, score: p.score }))
+        ).sort((a, b) => b.score - a.score);
+        box.innerHTML = rows.map((r, i) => `<div>#${i + 1} ${r.nick}: <b class="text-amber-300">${r.score}</b></div>`).join('');
+      }
+
+      function loop(now) {
+        requestAnimationFrame(loop);
+        const dt = Math.min(((now || 0) - lastTime) / 1000, 0.05) || 0.016;
+        lastTime = now || 0;
+
+        peers.forEach((p, id) => {
+          if (Date.now() - p.ts > 8000) { scene.remove(p.mesh); peers.delete(id); return; }
+          if (p.target) p.mesh.position.lerp(p.target, 0.25);
+        });
+
+        if (state === 'playing') {
+          player.z -= player.speed * dt;
+          let dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+          if (tiltOn && Math.abs(input.gamma) > 3) dir += Math.max(-1.2, Math.min(1.2, input.gamma / 22));
+          player.x = Math.max(-TRACK_W / 2 + 1, Math.min(TRACK_W / 2 - 1, player.x + dir * 10.5 * dt));
+          if (input.jump && player.grounded) { player.vy = JUMP_V; player.grounded = false; }
+          input.jump = false;
+          player.vy += GRAVITY * dt; player.y += player.vy * dt;
+          if (player.y <= 0) { player.y = 0; player.vy = 0; player.grounded = true; }
+          playerGroup.position.set(player.x, player.y, player.z);
+          camera.position.set(player.x * 0.6, 5.2 + player.y * 0.35, player.z + 9.5);
+          camera.lookAt(player.x * 0.4, 2.2, player.z - 10);
+
+          leaves.forEach(l => {
+            if (l.visible && l.position.distanceToSquared(playerGroup.position) < 3.2) {
+              l.visible = false; leavesCount++; score += 50;
+            }
+          });
+          obstacles.forEach(o => {
+            if (Math.abs(o.position.x - player.x) < 1.0 && Math.abs(o.position.z - player.z) < 1.0 && player.y < 1.4) {
+              lives = Math.max(1, lives - 1); player.z += 3.5;
+            }
+          });
+          if (player.z <= -TRACK_LEN) { level++; score += 250; player.z = 0; buildTrack(level); }
+          document.getElementById('leaves-val').textContent = leavesCount;
+          document.getElementById('score-val').textContent = score;
+          document.getElementById('hearts-display').textContent = '❤️'.repeat(lives);
+          document.getElementById('stage-label').textContent = `Рівень ${level} • Кімната ${roomCode}`;
+          if (Math.random() < 0.35) broadcastState();
+        } else {
+          camera.position.set(0, 6, 12); camera.lookAt(0, 2, -15);
+        }
+        renderer.render(scene, camera);
+      }
+
+      document.getElementById('gen-room-btn').onclick = () => { roomCode = 'BKV' + Math.floor(100 + Math.random() * 899); roomInput.value = roomCode; };
+      document.getElementById('copy-room-btn').onclick = () => {
+        const url = `${location.origin}${location.pathname}?room=${roomCode}`;
+        navigator.clipboard?.writeText(url).catch(() => {});
+        statusEl.textContent = 'Скопійовано: ' + url;
+      };
+      document.getElementById('tilt-btn').onclick = async () => {
+        if (typeof DeviceOrientationEvent?.requestPermission === 'function') {
+          if (await DeviceOrientationEvent.requestPermission() !== 'granted') return;
+        }
+        tiltOn = !tiltOn;
+        document.getElementById('tilt-btn').textContent = tiltOn ? '📱 Гіроскоп: УВІМК' : '📱 Гіроскоп: ВИМК';
+        addEventListener('deviceorientation', e => { if (typeof e.gamma === 'number') input.gamma = e.gamma; });
+      };
+      document.getElementById('start-btn').onclick = () => {
+        roomCode = (roomInput.value.trim() || 'BKV100').toUpperCase();
+        localStorage.setItem('sb_room', roomCode);
+        localStorage.setItem('sb_nick', nickInput.value.trim() || 'Гість');
+        document.getElementById('start-screen').classList.add('hidden');
+        document.getElementById('hud').classList.remove('hidden');
+        document.getElementById('mobile-controls').classList.remove('hidden');
+        player = { x: 0, y: 0, z: 0, vy: 0, grounded: true, speed: 20 };
+        score = 0; leavesCount = 0; lives = 5; level = 1;
+        buildTrack(1); connectPeer(roomCode); state = 'playing';
+      };
+      document.getElementById('pause-btn').onclick = () => {
+        state = state === 'playing' ? 'paused' : 'playing';
+      };
+
+      const hold = (id, k) => {
+        const el = document.getElementById(id);
+        el.ontouchstart = el.onmousedown = e => { e.preventDefault(); input[k] = true; };
+        el.ontouchend = el.onmouseup = el.onmouseleave = () => { input[k] = false; };
+      };
+      hold('btn-left', 'left'); hold('btn-right', 'right');
+      document.getElementById('btn-jump').ontouchstart = document.getElementById('btn-jump').onmousedown = e => { e.preventDefault(); input.jump = true; };
+      addEventListener('keydown', e => { if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = true; if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = true; if (e.code === 'Space') input.jump = true; });
+      addEventListener('keyup', e => { if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = false; if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = false; });
+
+      let sx = 0, sy = 0;
+      document.getElementById('game-container').addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+      document.getElementById('game-container').addEventListener('touchend', e => {
+        const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+        if (Math.abs(dx) > 35 && Math.abs(dx) > Math.abs(dy)) { player.x = Math.max(-3.7, Math.min(3.7, player.x + (dx > 0 ? 2.2 : -2.2))); }
+        else if (dy < -40) input.jump = true;
+      }, { passive: true });
+
+      init3D(); loop(0);
+    })();
+  </script>
+</body>
+</html>
