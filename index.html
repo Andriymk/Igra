@@ -162,6 +162,7 @@
       <div class="flex items-center gap-2 pointer-events-auto">
         <button id="hud-lb-btn" class="glass-panel rounded-xl px-2.5 py-2 text-xs font-extrabold border-yellow-300/50 active:scale-95" title="Рейтинг">🏆</button>
         <button id="hud-sound-btn" class="glass-panel rounded-xl px-2.5 py-2 text-xs font-extrabold border-yellow-300/50 active:scale-95" title="Звук">🔊</button>
+        <button id="hud-tilt-btn" class="glass-panel rounded-xl px-2.5 py-2 text-xs font-extrabold border-sky-300/50 active:scale-95" title="Керування нахилом">📱</button>
       </div>
       <div class="glass-panel rounded-xl px-2.5 py-1.5 w-32 sm:w-36">
         <div class="flex justify-between text-[10px] font-extrabold text-yellow-200 mb-1">
@@ -182,7 +183,13 @@
 
   <!-- Swipe Hint -->
   <div id="swipe-hint" class="hidden fixed bottom-3 left-1/2 -translate-x-1/2 z-20 glass-panel rounded-full px-3.5 py-1 text-[10px] sm:text-[11px] font-bold text-yellow-200 whitespace-nowrap pointer-events-none">
-    👆 ◀/▶ рух • ▲ стрибок • ▼ слайд • 2× тап / 🔥 вогонь
+    👆 ◀/▶ рух • кнопки / нахил • ▲ стрибок • ▼ слайд • 2× тап / 🔥 вогонь
+  </div>
+
+  <!-- Mobile Steering Buttons -->
+  <div id="steer-buttons" class="hidden fixed bottom-10 left-3.5 z-25 flex gap-2.5 pointer-events-auto">
+    <button id="btn-left" class="act-btn border-sky-300/80 text-sky-100" aria-label="Рух вліво"><span class="text-xl leading-none">◀</span><span>ЛІВО</span></button>
+    <button id="btn-right" class="act-btn border-sky-300/80 text-sky-100" aria-label="Рух вправо"><span class="text-xl leading-none">▶</span><span>ПРАВО</span></button>
   </div>
 
   <!-- Mobile Action Buttons -->
@@ -845,7 +852,11 @@
 
       const player = { x: 0, targetX: 0, y: 0, vy: 0, grounded: true, slideTimer: 0, z: 0, spiralT: 0 };
       const camLookTarget = new THREE.Vector3(0, 1.4, -12);
-      const input = { left: false, right: false };
+      const input = { left: false, right: false, tiltTarget: null };
+      const heldKeys = new Set();
+      const heldPointers = new Set();
+      let tiltEnabled = false;
+      let tiltBaseline = null;
       let shootCd = 0, turboTimer = 0, slowMoTimer = 0;
       let trackLen = 110, speed = 13.5, spiralSpeed = 0.05;
       let entities = [], projectiles = [];
@@ -1110,6 +1121,8 @@
         state = 'bukovel';
         levelType = 'bukovel';
         bukovelTimer = 15; bukovelPuffs = 0; bukovelZoom = 0;
+        document.getElementById('action-buttons').classList.add('hidden');
+        document.getElementById('steer-buttons').classList.add('hidden');
         sound.setTempo(92);
 
         scene.background = new THREE.Color(0xfb923c);
@@ -1243,6 +1256,7 @@
         if (lives <= 0) {
           state = 'gameover';
           document.getElementById('action-buttons').classList.add('hidden');
+          document.getElementById('steer-buttons').classList.add('hidden');
           document.getElementById('swipe-hint').classList.add('hidden');
           saveScore(playerNick || 'Гість', score, level, leaves);
           document.getElementById('go-nick').textContent = playerNick || 'Гість';
@@ -1256,8 +1270,10 @@
       function startLevel(lv) {
         buildLevelWorld(lv);
         state = 'play';
+        resetControlState();
         document.getElementById('bukovel-ui').classList.add('hidden');
         document.getElementById('action-buttons').classList.remove('hidden');
+        document.getElementById('steer-buttons').classList.remove('hidden');
         document.getElementById('swipe-hint').classList.remove('hidden');
         updateHUD();
         showBanner(`РІВЕНЬ ${lv}: ${(LEVEL_NAMES[levelType] || '').toUpperCase()}`);
@@ -1296,8 +1312,13 @@
         const gdt = dt * timeScale;
 
         if (state === 'play' && playerGroup) {
+          input.left = heldKeys.has('left') || heldPointers.has('left');
+          input.right = heldKeys.has('right') || heldPointers.has('right');
           if (input.left && !input.right) player.targetX = Math.max(-2.6, player.targetX - 6.2 * dt);
           if (input.right && !input.left) player.targetX = Math.min(2.6, player.targetX + 6.2 * dt);
+          if (!input.left && !input.right && input.tiltTarget !== null) {
+            player.targetX += (input.tiltTarget - player.targetX) * (1 - Math.exp(-7.5 * dt));
+          }
           player.x += (player.targetX - player.x) * (1 - Math.exp(-9.5 * dt));
 
           const grav = levelType === 'cosmic' ? 16.5 : 23.5;
@@ -1445,44 +1466,131 @@
       bindBtn('btn-slide', doSlide);
       bindBtn('btn-fire', doShoot);
 
+      function bindSteerBtn(id, direction) {
+        const el = document.getElementById(id);
+        el.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          el.setPointerCapture?.(e.pointerId);
+          el.classList.add('pressed');
+          heldPointers.add(direction);
+        });
+        const release = (e) => {
+          heldPointers.delete(direction);
+          el.classList.remove('pressed');
+        };
+        el.addEventListener('pointerup', release);
+        el.addEventListener('pointercancel', release);
+        el.addEventListener('lostpointercapture', release);
+      }
+      bindSteerBtn('btn-left', 'left');
+      bindSteerBtn('btn-right', 'right');
+
       let tx0 = 0, ty0 = 0, startTX = 0, movedH = false, vertDone = false, lastTap = 0;
       const cvs = document.getElementById('game-canvas');
       cvs.addEventListener('touchstart', (e) => {
         if (state !== 'play') return;
+        if (e.touches.length !== 1) return;
         tx0 = e.touches[0].clientX; ty0 = e.touches[0].clientY;
         startTX = player.targetX; movedH = false; vertDone = false;
       }, { passive: true });
       cvs.addEventListener('touchmove', (e) => {
         if (state !== 'play') return;
+        if (e.touches.length !== 1) return;
         const dx = e.touches[0].clientX - tx0;
         const dy = e.touches[0].clientY - ty0;
         if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 0.7) {
           player.targetX = Math.max(-2.6, Math.min(2.6, startTX + (dx / (window.innerWidth * 0.36)) * 2.6));
           movedH = true;
+          lastTap = 0;
         } else if (!vertDone && Math.abs(dy) > 32 && Math.abs(dy) > Math.abs(dx)) {
           vertDone = true;
+          lastTap = 0;
           if (dy < 0) doJump(); else doSlide();
         }
       }, { passive: true });
-      cvs.addEventListener('touchend', () => {
+      cvs.addEventListener('touchend', (e) => {
+        if (e.touches.length) return;
         if (!movedH && !vertDone && state === 'play') {
           const now = Date.now();
           if (now - lastTap < 280) { doShoot(); lastTap = 0; }
           else lastTap = now;
         }
       }, { passive: true });
+      cvs.addEventListener('touchcancel', () => {
+        movedH = false; vertDone = false; lastTap = 0;
+      }, { passive: true });
 
       window.addEventListener('keydown', (e) => {
         if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
-        if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = true;
-        else if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = true;
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') { e.preventDefault(); heldKeys.add('left'); }
+        else if (e.code === 'ArrowRight' || e.code === 'KeyD') { e.preventDefault(); heldKeys.add('right'); }
         else if ((e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') && !e.repeat) { e.preventDefault(); doJump(); }
         else if ((e.code === 'ArrowDown' || e.code === 'KeyS') && !e.repeat) { e.preventDefault(); doSlide(); }
         else if (e.code === 'KeyF' && !e.repeat) { e.preventDefault(); doShoot(); }
       });
       window.addEventListener('keyup', (e) => {
-        if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = false;
-        else if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = false;
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') heldKeys.delete('left');
+        else if (e.code === 'ArrowRight' || e.code === 'KeyD') heldKeys.delete('right');
+      });
+
+      function resetControlState() {
+        heldKeys.clear();
+        heldPointers.clear();
+        input.left = false;
+        input.right = false;
+        lastTap = 0;
+        movedH = false;
+        vertDone = false;
+        document.querySelectorAll('.act-btn.pressed').forEach(el => el.classList.remove('pressed'));
+      }
+
+      window.addEventListener('blur', resetControlState);
+      document.addEventListener('visibilitychange', () => {
+        resetControlState();
+        lastTs = 0;
+      });
+
+      function handleOrientation(e) {
+        if (!tiltEnabled || typeof e.gamma !== 'number') return;
+        let gamma = e.gamma;
+        const angle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
+        if (angle === 90) gamma = typeof e.beta === 'number' ? e.beta : gamma;
+        else if (angle === -90 || angle === 270) gamma = typeof e.beta === 'number' ? -e.beta : gamma;
+        if (tiltBaseline === null) tiltBaseline = gamma;
+        const delta = Math.max(-20, Math.min(20, gamma - tiltBaseline));
+        input.tiltTarget = Math.abs(delta) < 2 ? 0 : (delta / 20) * 2.6;
+      }
+      window.addEventListener('deviceorientation', handleOrientation, true);
+
+      document.getElementById('hud-tilt-btn').addEventListener('click', async () => {
+        if (typeof window.DeviceOrientationEvent === 'undefined') {
+          showBanner('Нахил не підтримується');
+          return;
+        }
+        if (tiltEnabled) {
+          tiltEnabled = false;
+          tiltBaseline = null;
+          input.tiltTarget = null;
+          document.getElementById('hud-tilt-btn').textContent = '📱';
+          showBanner('КЕРУВАННЯ НАХИЛОМ ВИМКНЕНО');
+          return;
+        }
+        try {
+          if (typeof window.DeviceOrientationEvent.requestPermission === 'function') {
+            const permission = await window.DeviceOrientationEvent.requestPermission();
+            if (permission !== 'granted') {
+              showBanner('Дозвіл на нахил не видано');
+              return;
+            }
+          }
+          tiltEnabled = true;
+          tiltBaseline = null;
+          document.getElementById('hud-tilt-btn').textContent = '📱ON';
+          showBanner('УТРИМАЙ ТЕЛЕФОН РІВНО');
+        } catch (e) {
+          showBanner('Не вдалося увімкнути нахил');
+        }
       });
 
       function onStartClick() {
